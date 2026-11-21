@@ -69,7 +69,7 @@ class FrontierExplorer(Node):
     # for use by the frontier exploration algorithm
     # Does not select or publish a new navigation goal
     def map_callback(self, msg: OccupancyGrid):
-        self.get_logger().info("DEBUG: Map received")
+        # self.get_logger().info("DEBUG: Map received")
         
         self.occupancy = StochOccupancyGrid2D(
             resolution=msg.info.resolution,
@@ -82,13 +82,13 @@ class FrontierExplorer(Node):
             probs=msg.data
         )
         
-        self.get_logger().info("DEBUG: Map processing complete")
+        # self.get_logger().info("DEBUG: Map processing complete")
 
     # Executes whenever the robot publishes an updated state.
     # Stores the latest position and orientation so the exploration
     # algorithm can calculate distances to candidate frontiers.
     def state_callback(self, msg: TurtleBotState):
-        self.get_logger().info(f"DEBUG: State received: x={msg.x:.2f}, y={msg.y:.2f}")
+        # self.get_logger().info(f"DEBUG: State received: x={msg.x:.2f}, y={msg.y:.2f}")
         self.state = msg
 
     # Called when the navigator reports the result of a goal.
