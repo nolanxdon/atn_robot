@@ -22,6 +22,7 @@ class FrontierExplorer(Node):
         self.current_frontier = None
         self.failed_frontiers = []
         self.exclusion_radius = 0.5
+        self.min_frontier_distance = 0.15
 
         self.map_sub = self.create_subscription(
             OccupancyGrid,
@@ -243,6 +244,23 @@ class FrontierExplorer(Node):
         if len(self.frontier_candidates) == 0:
             return
 
+        current_position = np.array([
+            self.state.x,
+            self.state.y
+        ])
+
+        distances = np.linalg.norm(
+            self.frontier_candidates - current_position,
+            axis=1
+        )
+
+        self.frontier_candidates = self.frontier_candidates[
+            distances >= self.min_frontier_distance
+            ]
+
+        if len(self.frontier_candidates) == 0:
+            return
+
         frontier = self.frontier_candidates[0]
         self.current_frontier = frontier.copy()
         self.frontier_candidates = self.frontier_candidates[1:]
@@ -257,7 +275,6 @@ class FrontierExplorer(Node):
         
         self.get_logger().info(
             f"DEBUG: Published goal x={goal.x:.2f}, y={goal.y:.2f}")
-
 
 
 # Initializes ROS2, creates the frontier exploration node,
