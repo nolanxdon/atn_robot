@@ -18,7 +18,6 @@ class FrontierExplorer(Node):
         self.occupancy = None
         self.state = None
         self.navigating = False
-        self.finished = False
         self.frontier_candidates = []
         self.current_frontier = None
         self.failed_frontiers = []
@@ -137,10 +136,9 @@ class FrontierExplorer(Node):
             f"DEBUG: Exploring | "
             f"map={self.occupancy is not None}, "
             f"state={self.state is not None}, "
-            f"navigating={self.navigating}, "
-            f"finished={self.finished}")
+            f"navigating={self.navigating}")
 
-        if self.navigating or self.finished:
+        if self.navigating:
             return
 
         if self.occupancy is None or self.state is None:
@@ -166,8 +164,7 @@ class FrontierExplorer(Node):
                     ]
 
             if len(frontier_states) == 0:
-                self.finished = True
-                self.get_logger().info("No valid frontiers remaining")
+                self.get_logger().info("No valid frontiers remaining. waiting.")
                 return
 
             current_position = np.array([
