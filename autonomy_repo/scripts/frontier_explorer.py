@@ -48,6 +48,25 @@ class FrontierExplorer(Node):
             10
         )
 
+        self.detector_sub = self.create_subscription(
+            Bool,
+            '/detector_bool',
+            self.detector_callback,
+            10
+        )
+
+        self.nav_pause_pub = self.create_publisher(
+            Bool,
+            '/nav_pause',
+            10
+        )
+
+        self.stop_start_time = None
+        self.stop_duration = 5.0
+        self.detection_cooldown = 3.0
+        self.resume_time = None
+        self.stopped = False
+
         # Periodically checks whether the robot is ready for a new goal.
         # Frontier selection will only occur when the robot is not navigating.
         self.exploration_timer = self.create_timer(
@@ -70,7 +89,7 @@ class FrontierExplorer(Node):
     # Does not select or publish a new navigation goal
     def map_callback(self, msg: OccupancyGrid):
         # self.get_logger().info("DEBUG: Map received")
-        
+
         self.occupancy = StochOccupancyGrid2D(
             resolution=msg.info.resolution,
             size_xy=np.array([msg.info.width, msg.info.height]),
@@ -81,7 +100,7 @@ class FrontierExplorer(Node):
             window_size=9,
             probs=msg.data
         )
-        
+
         # self.get_logger().info("DEBUG: Map processing complete")
 
     # Executes whenever the robot publishes an updated state.
@@ -90,6 +109,26 @@ class FrontierExplorer(Node):
     def state_callback(self, msg: TurtleBotState):
         # self.get_logger().info(f"DEBUG: State received: x={msg.x:.2f}, y={msg.y:.2f}")
         self.state = msg
+
+    def detector_callback(self, msg: Bool):
+
+        if not msg.data or self.stopped:
+            return
+
+        now = self.get_clock().now()
+
+        if self.resume_time is not None:
+            since_resume = (now - self.resume_time).nanoseconds * 1e-9
+
+            if since_resume < self.detection_cooldown:
+                return
+
+        self.stopped = True
+        self.stop_start_time = now
+
+        self.nav_pause_pub.publish(Bool(data=True))
+
+        self.get_logger().info("Stop sign detected: stopping for 5 seconds")
 
     # Called when the navigator reports the result of a goal.
     # Marks the robot as ready for another goal and records
@@ -133,6 +172,22 @@ class FrontierExplorer(Node):
     # Waits until both the map and robot state are available.
     # Does not interrupt an ongoing navigation attempt.
     def exploration_callback(self):
+        if self.stopped:
+            now = self.get_clock().now()
+
+            elapsed = (now - self.stop_start_time).nanoseconds * 1e-9
+
+            if elapsed >= self.stop_duration:
+                self.stopped = False
+                self.stop_start_time = None
+                self.resume_time = now
+
+                self.nav_pause_pub.publish(Bool(data=False))
+
+                self.get_logger().info("Stop complete: resuming navigation")
+
+            return
+
         self.get_logger().info(
             f"DEBUG: Exploring | "
             f"map={self.occupancy is not None}, "
@@ -248,6 +303,8 @@ class FrontierExplorer(Node):
     # Removes the selected candidate from the list so that
     # a failed navigation attempt can move to the next one.
     def publish_next_frontier(self):
+        if self.stopped:
+            return
 
         if len(self.frontier_candidates) == 0:
             return
@@ -280,7 +337,7 @@ class FrontierExplorer(Node):
 
         self.navigating = True
         self.goal_pub.publish(goal)
-        
+
         self.get_logger().info(
             f"DEBUG: Published goal x={goal.x:.2f}, y={goal.y:.2f}")
 

@@ -7,6 +7,7 @@ from asl_tb3_lib.navigation import BaseNavigator, TrajectoryPlan
 from asl_tb3_lib.math_utils import wrap_angle
 from asl_tb3_msgs.msg import TurtleBotControl
 from astar import AStar
+from std_msgs.msg import Bool
 
 
 class Navigator(BaseNavigator):
@@ -20,6 +21,52 @@ class Navigator(BaseNavigator):
         self.V_PREV_THRESH = 1e-4
         self.v_prev = 0.0
         self.t_prev = 0.0
+        self.paused = False
+        self.resume_goal = None
+
+        self.nav_pause_sub = self.create_subscription(
+            Bool,
+            '/nav_pause',
+            self.nav_pause_callback,
+            10
+        )
+
+    def nav_pause_callback(self, msg: Bool):
+
+        if msg.data and not self.paused:
+
+            self.paused = True
+
+            if self.is_planned:
+                self.resume_goal = self.goal
+            else:
+                self.resume_goal = None
+
+            self.is_planned = False
+            self.stop()
+
+            self.get_logger().info("Navigation paused")
+
+        elif not msg.data and self.paused:
+
+            self.paused = False
+
+            self.get_logger().info("Navigation resumed")
+
+            if self.resume_goal is not None:
+                goal = self.resume_goal
+                self.resume_goal = None
+                self.replan(goal)
+
+    def can_compute_control(self):
+        return not self.paused and super().can_compute_control()
+
+    def replan(self, goal):
+        if self.paused:
+            self.resume_goal = goal
+            return
+
+        super().replan(goal)
 
     def compute_heading_control(self, state, goal):
         return TurtleBotControl(
