@@ -21,7 +21,7 @@ class FrontierExplorer(Node):
         self.frontier_candidates = []
         self.current_frontier = None
         self.failed_frontiers = []
-        self.exclusion_radius = 0.5
+        self.exclusion_radius = 0.2
         self.min_frontier_distance = 0.15
 
         self.map_sub = self.create_subscription(
