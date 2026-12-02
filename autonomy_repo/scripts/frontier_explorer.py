@@ -149,6 +149,10 @@ class FrontierExplorer(Node):
 
             frontier_states = self.find_frontiers()
 
+            self.get_logger().info(
+                f"Frontiers before filtering: {len(frontier_states)}"
+            )
+
             # Exclude newly generated candidates near failed destinations.
             for failed_frontier in self.failed_frontiers:
 
@@ -163,6 +167,10 @@ class FrontierExplorer(Node):
                 frontier_states = frontier_states[
                     distances > self.exclusion_radius
                     ]
+
+            self.get_logger().info(
+                f"Frontiers after filtering: {len(frontier_states)}"
+            )
 
             if len(frontier_states) == 0:
                 self.get_logger().info("No valid frontiers remaining. waiting.")
