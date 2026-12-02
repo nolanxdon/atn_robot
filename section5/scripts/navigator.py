@@ -59,7 +59,14 @@ class Navigator(BaseNavigator):
                                (occupancy.size_xy - 1) * occupancy.resolution)
         astar = AStar(tuple(lower), tuple(upper), tuple(start), tuple(target),
                       occupancy, resolution)
-        if not astar.solve() or len(astar.path) < 4:
+        if not astar.solve():
+            self.get_logger().warn("DEBUG: A* failed to find a path")
+            return None
+
+        if len(astar.path) < 4:
+            self.get_logger().warn(
+                f"DEBUG: A* path too short: {len(astar.path)} points"
+            )
             return None
         self.v_prev = 0.0
         self.t_prev = 0.0
