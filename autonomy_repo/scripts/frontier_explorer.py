@@ -24,6 +24,11 @@ class FrontierExplorer(Node):
         self.exclusion_radius = 0.2
         self.min_frontier_distance = 0.15
 
+        self.blacklist_reset_timer = self.create_timer(
+            30.0,
+            self.reset_failed_frontiers
+        )
+
         self.map_sub = self.create_subscription(
             OccupancyGrid,
             '/map',
@@ -130,12 +135,8 @@ class FrontierExplorer(Node):
 
         self.get_logger().info("Stop sign detected: stopping for 5 seconds")
 
-    # Called when the navigator reports the result of a goal.
-    # Marks the robot as ready for another goal and records
-    # whether the previous navigation attempt succeeded.
     def nav_success_callback(self, msg: Bool):
-        # this function receives a notification when the navigation has finished.
-        # when the function begins executing, self.navigating should still be true
+
         if not self.navigating:
             return
 
@@ -143,30 +144,27 @@ class FrontierExplorer(Node):
 
         if msg.data:
             self.get_logger().info("Navigation succeeded")
-
-            # The robot has reached a new location.
-            # Recalculate frontiers using the latest map.
-            self.frontier_candidates = []
+            self.failed_frontiers = []
 
         else:
             self.get_logger().info("Navigation failed")
-            # Remember this destination so we don't attempt it again.
-            self.failed_frontiers.append(self.current_frontier.copy())
 
-            if len(self.frontier_candidates) > 0:
-                distances = np.linalg.norm(
-                    self.frontier_candidates - self.current_frontier,
-                    axis=1
+            if self.current_frontier is not None:
+                self.failed_frontiers.append(
+                    self.current_frontier.copy()
                 )
 
-                self.frontier_candidates = self.frontier_candidates[
-                    distances > self.exclusion_radius
-                    ]
+        self.frontier_candidates = []
 
-            if len(self.frontier_candidates) > 0:
-                self.publish_next_frontier()
-            else:
-                self.get_logger().warn("No remaining frontier candidates")
+    def reset_failed_frontiers(self):
+
+        if not self.navigating and not self.stopped:
+            self.failed_frontiers = []
+            self.frontier_candidates = []
+
+            self.get_logger().info(
+                "Resetting failed frontier blacklist"
+            )
 
     # Checks whether the explorer is ready to select another frontier.
     # Waits until both the map and robot state are available.
