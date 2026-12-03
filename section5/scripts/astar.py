@@ -181,7 +181,12 @@ class AStar(object):
                 set membership efficiently using the syntax "if item in set".
         """
         ########## Code starts here ##########
-        if not self.is_free(self.x_init) or not self.is_free(self.x_goal):
+        if not self.is_free(self.x_init):
+            print(f"DEBUG A*: Start position rejected: {self.x_init}", flush=True)
+            return False
+
+        if not self.is_free(self.x_goal):
+            print(f"DEBUG A*: Goal position rejected: {self.x_goal}", flush=True)
             return False
         while self.open_set:
             current = self.find_best_est_cost_through()
