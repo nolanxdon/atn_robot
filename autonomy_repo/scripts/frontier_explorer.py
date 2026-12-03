@@ -257,7 +257,7 @@ class FrontierExplorer(Node):
             f"max: {np.max(occupancy.probs)}"
         )
 
-        window_size = 13
+        window_size = 9
 
         # Classify occupancy grid cells
         unknown = occupancy.probs == -1
@@ -270,7 +270,7 @@ class FrontierExplorer(Node):
         # Require at least 20% unknown cells
         unknown_count = convolve2d(unknown, kernel, mode='same')
         unknown_fraction = unknown_count / (window_size ** 2)
-        valid_unknown = unknown_fraction >= 0.20
+        valid_unknown = unknown_fraction >= 0.10
 
         # Reject neighborhoods containing occupied cells
         occupied_count = convolve2d(occupied, kernel, mode='same')
