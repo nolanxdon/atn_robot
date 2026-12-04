@@ -60,7 +60,7 @@ class FrontierExplorer(Node):
 
         self.detector_sub = self.create_subscription(
             Bool,
-            '/detector_bool',
+            '/stop_sign_detected',
             self.detector_callback,
             10
         )

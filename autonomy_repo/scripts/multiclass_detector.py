@@ -43,7 +43,7 @@ class MulticlassDetector(Node):
 
         self.detection_publishers = {
             "stop sign": self.create_publisher(
-                Bool, "/detector_bool", 10
+                Bool, "/stop_sign_detected", 10
             ),
             "person": self.create_publisher(
                 Bool, "/person_detected", 10
@@ -54,7 +54,7 @@ class MulticlassDetector(Node):
         }
 
         self.highlight_pub = self.create_publisher(
-            Image, "/detector_image", 10
+            Image, "/multiclass_detector_image", 10
         )
 
         self.image_sub = self.create_subscription(
