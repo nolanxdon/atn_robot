@@ -182,7 +182,26 @@ class AStar(object):
         """
         ########## Code starts here ##########
         if not self.is_free(self.x_init):
-            print(f"DEBUG A*: Start position rejected: {self.x_init}", flush=True)
+            inside_bounds = all(
+                lo <= value <= hi
+                for value, lo, hi in zip(
+                    self.x_init,
+                    self.statespace_lo,
+                    self.statespace_hi
+                )
+            )
+
+            occupancy_free = self.occupancy.is_free(
+                np.array(self.x_init)
+            )
+
+            print(
+                f"A* start rejected: {self.x_init}, "
+                f"inside_bounds={inside_bounds}, "
+                f"occupancy_free={occupancy_free}",
+                flush=True
+            )
+
             return False
 
         if not self.is_free(self.x_goal):
