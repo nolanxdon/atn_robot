@@ -14,6 +14,7 @@ install(PROGRAMS
     scripts/p3_plot.py
     scripts/perception_controller.py
     scripts/frontier_explorer.py
+    scripts/multiclass_detector.py
     DESTINATION lib/${PROJECT_NAME}
 )
 

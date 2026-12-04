@@ -71,11 +71,48 @@ class FrontierExplorer(Node):
             10
         )
 
+        # Perception state
         self.stop_start_time = None
-        self.stop_duration = 5.0
-        self.detection_cooldown = 3.0
-        self.resume_time = None
+        self.stop_duration = 5.5
+        self.stop_sign_latched = False
+        self.stop_sign_clear_time = None
+
+        self.person_present = False
+        self.person_clear_time = None
+        self.person_clear_duration = 2.0
+
+        self.mission_complete = False
         self.stopped = False
+
+        self.declare_parameter("require_detector", False)
+        self.require_detector = self.get_parameter("require_detector").value
+        self.detector_timeout = 2.0
+        self.last_detection = {
+            "stop_sign": None,
+            "person": None,
+            "reindeer": None,
+        }
+
+        self.person_sub = self.create_subscription(
+            Bool,
+            '/person_detected',
+            self.person_callback,
+            10
+        )
+
+        self.reindeer_sub = self.create_subscription(
+            Bool,
+            '/reindeer_detected',
+            self.reindeer_callback,
+            10
+        )
+
+        self.perception_timer = self.create_timer(
+            0.1,
+            self.update_pause
+        )
+
+        self.stopped = self.require_detector
 
         # Periodically checks whether the robot is ready for a new goal.
         # Frontier selection will only occur when the robot is not navigating.
@@ -125,25 +162,136 @@ class FrontierExplorer(Node):
         if first_state:
             self.try_explore()
 
+
     def detector_callback(self, msg: Bool):
 
-        if not msg.data or self.stopped:
-            return
+        now = self.get_clock().now()
+        self.last_detection["stop_sign"] = now
+
+        if msg.data:
+            self.stop_sign_clear_time = None
+
+            if not self.stop_sign_latched:
+                self.stop_sign_latched = True
+                self.stop_start_time = now
+
+                self.get_logger().info(
+                    "Stop sign detected: stopping for 5.5 seconds"
+                )
+
+        elif self.stop_sign_clear_time is None:
+            self.stop_sign_clear_time = now
+
+        elif (
+            now - self.stop_sign_clear_time
+        ).nanoseconds * 1e-9 >= 2.0:
+            self.stop_sign_latched = False
+
+        self.update_pause()
+
+
+    def person_callback(self, msg: Bool):
+
+        now = self.get_clock().now()
+        previous = self.last_detection["person"]
+        self.last_detection["person"] = now
+
+        if previous is not None:
+            gap = (now - previous).nanoseconds * 1e-9
+
+            if gap > self.detector_timeout:
+                self.person_clear_time = None
+
+        if msg.data:
+
+            if not self.person_present:
+                self.get_logger().info(
+                    "Pedestrian detected: stopping"
+                )
+
+            self.person_present = True
+            self.person_clear_time = None
+
+        elif self.person_present:
+
+            if self.person_clear_time is None:
+                self.person_clear_time = now
+
+            elapsed = (
+                now - self.person_clear_time
+            ).nanoseconds * 1e-9
+
+            if elapsed >= self.person_clear_duration:
+                self.person_present = False
+                self.person_clear_time = None
+
+                self.get_logger().info(
+                    "Pedestrian no longer detected"
+                )
+
+        self.update_pause()
+
+
+    def reindeer_callback(self, msg: Bool):
+
+        self.last_detection["reindeer"] = self.get_clock().now()
+
+        if msg.data and not self.mission_complete:
+
+            self.mission_complete = True
+
+            self.get_logger().info(
+                "SUCCESS: RUDOLPH FOUND!"
+            )
+
+        self.update_pause()
+
+
+    def update_pause(self):
 
         now = self.get_clock().now()
 
-        if self.resume_time is not None:
-            since_resume = (now - self.resume_time).nanoseconds * 1e-9
+        # Check whether the stop sign timer has expired.
+        if self.stop_start_time is not None:
 
-            if since_resume < self.detection_cooldown:
-                return
+            elapsed = (
+                now - self.stop_start_time
+            ).nanoseconds * 1e-9
 
-        self.stopped = True
-        self.stop_start_time = now
+            if elapsed >= self.stop_duration:
+                self.stop_start_time = None
 
-        self.nav_pause_pub.publish(Bool(data=True))
+        # Stop if required detector messages are missing or stale.
+        detector_stale = False
 
-        self.get_logger().info("Stop sign detected: stopping for 5 seconds")
+        if self.require_detector:
+            detector_stale = any(
+                stamp is None or
+                (now - stamp).nanoseconds * 1e-9
+                > self.detector_timeout
+                for stamp in self.last_detection.values()
+            )
+
+        # Combine all independent stopping conditions.
+        should_stop = (
+            self.stop_start_time is not None
+            or self.person_present
+            or self.mission_complete
+            or detector_stale
+        )
+
+        if should_stop != self.stopped:
+
+            self.stopped = should_stop
+
+            if self.stopped:
+                self.get_logger().info("Navigation paused")
+            else:
+                self.get_logger().info("Navigation resumed")
+
+        self.nav_pause_pub.publish(
+            Bool(data=self.stopped)
+        )
 
 
     def nav_success_callback(self, msg: Bool):
@@ -182,27 +330,9 @@ class FrontierExplorer(Node):
         if not self.navigating and not self.stopped:
             self.failed_frontiers.clear()
 
-
     def exploration_callback(self):
 
         if self.stopped:
-            now = self.get_clock().now()
-
-            elapsed = (
-                now - self.stop_start_time
-            ).nanoseconds * 1e-9
-
-            if elapsed >= self.stop_duration:
-                self.stopped = False
-                self.stop_start_time = None
-                self.resume_time = now
-
-                self.nav_pause_pub.publish(Bool(data=False))
-
-                self.get_logger().info(
-                    "Stop complete: resuming navigation"
-                )
-
             return
 
         self.try_explore()

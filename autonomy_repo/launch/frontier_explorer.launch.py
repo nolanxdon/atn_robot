@@ -15,6 +15,7 @@ def generate_launch_description():
     use_sim_time = LaunchConfiguration("use_sim_time")
     clock = {"use_sim_time": use_sim_time}
     enable_recovery = LaunchConfiguration("enable_recovery")
+    require_detector = LaunchConfiguration("require_detector")
 
     return LaunchDescription([
 
@@ -25,6 +26,11 @@ def generate_launch_description():
 
         DeclareLaunchArgument(
             "enable_recovery",
+            default_value="false"
+        ),
+
+        DeclareLaunchArgument(
+            "require_detector",
             default_value="false"
         ),
 
@@ -53,7 +59,6 @@ def generate_launch_description():
         ),
 
         # Start navigator
-        # Start navigator
         Node(
             package="section5",
             executable="navigator.py",
@@ -77,8 +82,17 @@ def generate_launch_description():
                     package="autonomy_repo",
                     executable="frontier_explorer.py",
                     output="screen",
-                    parameters=[clock],
+                    parameters=[
+                        clock,
+                        {
+                            "require_detector": ParameterValue(
+                                require_detector,
+                                value_type=bool
+                            )
+                        }
+                    ],
                 ),
             ],
         ),
     ])
+
