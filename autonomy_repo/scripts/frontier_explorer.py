@@ -18,11 +18,16 @@ class FrontierExplorer(Node):
         self.occupancy = None
         self.state = None
         self.navigating = False
-        self.finished = False
         self.frontier_candidates = []
         self.current_frontier = None
         self.failed_frontiers = []
-        self.exclusion_radius = 0.5
+        self.exclusion_radius = 0.2
+        self.min_frontier_distance = 0.15
+
+        self.blacklist_reset_timer = self.create_timer(
+            30.0,
+            self.reset_failed_frontiers
+        )
 
         self.map_sub = self.create_subscription(
             OccupancyGrid,
@@ -48,6 +53,25 @@ class FrontierExplorer(Node):
             10
         )
 
+        self.detector_sub = self.create_subscription(
+            Bool,
+            '/detector_bool',
+            self.detector_callback,
+            10
+        )
+
+        self.nav_pause_pub = self.create_publisher(
+            Bool,
+            '/nav_pause',
+            10
+        )
+
+        self.stop_start_time = None
+        self.stop_duration = 5.0
+        self.detection_cooldown = 3.0
+        self.resume_time = None
+        self.stopped = False
+
         # Periodically checks whether the robot is ready for a new goal.
         # Frontier selection will only occur when the robot is not navigating.
         self.exploration_timer = self.create_timer(
@@ -69,6 +93,8 @@ class FrontierExplorer(Node):
     # for use by the frontier exploration algorithm
     # Does not select or publish a new navigation goal
     def map_callback(self, msg: OccupancyGrid):
+        # self.get_logger().info("DEBUG: Map received")
+
         self.occupancy = StochOccupancyGrid2D(
             resolution=msg.info.resolution,
             size_xy=np.array([msg.info.width, msg.info.height]),
@@ -80,18 +106,37 @@ class FrontierExplorer(Node):
             probs=msg.data
         )
 
+        # self.get_logger().info("DEBUG: Map processing complete")
+
     # Executes whenever the robot publishes an updated state.
     # Stores the latest position and orientation so the exploration
     # algorithm can calculate distances to candidate frontiers.
     def state_callback(self, msg: TurtleBotState):
+        # self.get_logger().info(f"DEBUG: State received: x={msg.x:.2f}, y={msg.y:.2f}")
         self.state = msg
 
-    # Called when the navigator reports the result of a goal.
-    # Marks the robot as ready for another goal and records
-    # whether the previous navigation attempt succeeded.
+    def detector_callback(self, msg: Bool):
+
+        if not msg.data or self.stopped:
+            return
+
+        now = self.get_clock().now()
+
+        if self.resume_time is not None:
+            since_resume = (now - self.resume_time).nanoseconds * 1e-9
+
+            if since_resume < self.detection_cooldown:
+                return
+
+        self.stopped = True
+        self.stop_start_time = now
+
+        self.nav_pause_pub.publish(Bool(data=True))
+
+        self.get_logger().info("Stop sign detected: stopping for 5 seconds")
+
     def nav_success_callback(self, msg: Bool):
-        # this function receives a notification when the navigation has finished.
-        # when the function begins executing, self.navigating should still be true
+
         if not self.navigating:
             return
 
@@ -99,37 +144,55 @@ class FrontierExplorer(Node):
 
         if msg.data:
             self.get_logger().info("Navigation succeeded")
-
-            # The robot has reached a new location.
-            # Recalculate frontiers using the latest map.
-            self.frontier_candidates = []
+            self.failed_frontiers = []
 
         else:
             self.get_logger().info("Navigation failed")
-            # Remember this destination so we don't attempt it again.
-            self.failed_frontiers.append(self.current_frontier.copy())
 
-            if len(self.frontier_candidates) > 0:
-                distances = np.linalg.norm(
-                    self.frontier_candidates - self.current_frontier,
-                    axis=1
+            if self.current_frontier is not None:
+                self.failed_frontiers.append(
+                    self.current_frontier.copy()
                 )
 
-                self.frontier_candidates = self.frontier_candidates[
-                    distances > self.exclusion_radius
-                    ]
+        self.frontier_candidates = []
 
-            if len(self.frontier_candidates) > 0:
-                self.publish_next_frontier()
-            else:
-                self.get_logger().warn("No remaining frontier candidates")
+    def reset_failed_frontiers(self):
+
+        if not self.navigating and not self.stopped:
+            self.failed_frontiers = []
+            self.frontier_candidates = []
+
+            self.get_logger().info(
+                "Resetting failed frontier blacklist"
+            )
 
     # Checks whether the explorer is ready to select another frontier.
     # Waits until both the map and robot state are available.
     # Does not interrupt an ongoing navigation attempt.
     def exploration_callback(self):
+        if self.stopped:
+            now = self.get_clock().now()
 
-        if self.navigating or self.finished:
+            elapsed = (now - self.stop_start_time).nanoseconds * 1e-9
+
+            if elapsed >= self.stop_duration:
+                self.stopped = False
+                self.stop_start_time = None
+                self.resume_time = now
+
+                self.nav_pause_pub.publish(Bool(data=False))
+
+                self.get_logger().info("Stop complete: resuming navigation")
+
+            return
+
+        self.get_logger().info(
+            f"DEBUG: Exploring | "
+            f"map={self.occupancy is not None}, "
+            f"state={self.state is not None}, "
+            f"navigating={self.navigating}")
+
+        if self.navigating:
             return
 
         if self.occupancy is None or self.state is None:
@@ -138,6 +201,10 @@ class FrontierExplorer(Node):
         if len(self.frontier_candidates) == 0:
 
             frontier_states = self.find_frontiers()
+
+            self.get_logger().info(
+                f"Frontiers before filtering: {len(frontier_states)}"
+            )
 
             # Exclude newly generated candidates near failed destinations.
             for failed_frontier in self.failed_frontiers:
@@ -154,9 +221,12 @@ class FrontierExplorer(Node):
                     distances > self.exclusion_radius
                     ]
 
+            self.get_logger().info(
+                f"Frontiers after filtering: {len(frontier_states)}"
+            )
+
             if len(frontier_states) == 0:
-                self.finished = True
-                self.get_logger().info("No valid frontiers remaining")
+                self.get_logger().info("No valid frontiers remaining. waiting.")
                 return
 
             current_position = np.array([
@@ -187,7 +257,7 @@ class FrontierExplorer(Node):
             f"max: {np.max(occupancy.probs)}"
         )
 
-        window_size = 13
+        window_size = 9
 
         # Classify occupancy grid cells
         unknown = occupancy.probs == -1
@@ -200,7 +270,7 @@ class FrontierExplorer(Node):
         # Require at least 20% unknown cells
         unknown_count = convolve2d(unknown, kernel, mode='same')
         unknown_fraction = unknown_count / (window_size ** 2)
-        valid_unknown = unknown_fraction >= 0.20
+        valid_unknown = unknown_fraction >= 0.10
 
         # Reject neighborhoods containing occupied cells
         occupied_count = convolve2d(occupied, kernel, mode='same')
@@ -225,12 +295,37 @@ class FrontierExplorer(Node):
 
         frontier_states = occupancy.grid2state(grid_xy)
 
+        # Keep only candidates accepted by the occupancy checker
+        frontier_states = np.array([
+            point for point in frontier_states
+            if occupancy.is_free(point)
+        ]).reshape(-1, 2)
+
         return frontier_states
 
     # Sends the next candidate frontier to the navigator.
     # Removes the selected candidate from the list so that
     # a failed navigation attempt can move to the next one.
     def publish_next_frontier(self):
+        if self.stopped:
+            return
+
+        if len(self.frontier_candidates) == 0:
+            return
+
+        current_position = np.array([
+            self.state.x,
+            self.state.y
+        ])
+
+        distances = np.linalg.norm(
+            self.frontier_candidates - current_position,
+            axis=1
+        )
+
+        self.frontier_candidates = self.frontier_candidates[
+            distances >= self.min_frontier_distance
+            ]
 
         if len(self.frontier_candidates) == 0:
             return
@@ -246,6 +341,9 @@ class FrontierExplorer(Node):
 
         self.navigating = True
         self.goal_pub.publish(goal)
+
+        self.get_logger().info(
+            f"DEBUG: Published goal x={goal.x:.2f}, y={goal.y:.2f}")
 
 
 # Initializes ROS2, creates the frontier exploration node,

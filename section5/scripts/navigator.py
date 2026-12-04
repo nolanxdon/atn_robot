@@ -7,6 +7,7 @@ from asl_tb3_lib.navigation import BaseNavigator, TrajectoryPlan
 from asl_tb3_lib.math_utils import wrap_angle
 from asl_tb3_msgs.msg import TurtleBotControl
 from astar import AStar
+from std_msgs.msg import Bool
 
 
 class Navigator(BaseNavigator):
@@ -20,6 +21,52 @@ class Navigator(BaseNavigator):
         self.V_PREV_THRESH = 1e-4
         self.v_prev = 0.0
         self.t_prev = 0.0
+        self.paused = False
+        self.resume_goal = None
+
+        self.nav_pause_sub = self.create_subscription(
+            Bool,
+            '/nav_pause',
+            self.nav_pause_callback,
+            10
+        )
+
+    def nav_pause_callback(self, msg: Bool):
+
+        if msg.data and not self.paused:
+
+            self.paused = True
+
+            if self.is_planned:
+                self.resume_goal = self.goal
+            else:
+                self.resume_goal = None
+
+            self.is_planned = False
+            self.stop()
+
+            self.get_logger().info("Navigation paused")
+
+        elif not msg.data and self.paused:
+
+            self.paused = False
+
+            self.get_logger().info("Navigation resumed")
+
+            if self.resume_goal is not None:
+                goal = self.resume_goal
+                self.resume_goal = None
+                self.replan(goal)
+
+    def can_compute_control(self):
+        return not self.paused and super().can_compute_control()
+
+    def replan(self, goal):
+        if self.paused:
+            self.resume_goal = goal
+            return
+
+        super().replan(goal)
 
     def compute_heading_control(self, state, goal):
         return TurtleBotControl(
@@ -59,23 +106,65 @@ class Navigator(BaseNavigator):
                                (occupancy.size_xy - 1) * occupancy.resolution)
         astar = AStar(tuple(lower), tuple(upper), tuple(start), tuple(target),
                       occupancy, resolution)
-        if not astar.solve() or len(astar.path) < 4:
+        if not astar.solve():
+            self.get_logger().warn("DEBUG: A* failed to find a path")
+            return None
+
+        if len(astar.path) < 4:
+            self.get_logger().warn(
+                f"DEBUG: A* path too short: {len(astar.path)} points"
+            )
             return None
         self.v_prev = 0.0
         self.t_prev = 0.0
         path = np.asarray(astar.path)
+
+        self.get_logger().info(
+            f"A* path contains {len(path)} points"
+        )
+
+        if not all(astar.is_free(point) for point in path):
+            self.get_logger().warn(
+                "Original A* path contains occupied points"
+            )
+            return None
         ts = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1)
                                   / self.v_desired)]
         # Tighten smoothing if dense samples intersect occupied space.
-        for alpha in (self.spline_alpha, 0.001, 0.0):
-            sx = splrep(ts, path[:, 0], k=3, s=alpha)
-            sy = splrep(ts, path[:, 1], k=3, s=alpha)
-            check_t = np.linspace(0.0, ts[-1], max(1000, 20 * len(path)))
-            samples = np.column_stack((splev(check_t, sx), splev(check_t, sy)))
+        for k, alpha in (
+                (3, self.spline_alpha),
+                (3, 0.001),
+                (3, 0.0),
+                (2, 0.001),
+                (2, 0.0)
+        ):
+            sx = splrep(ts, path[:, 0], k=k, s=alpha)
+            sy = splrep(ts, path[:, 1], k=k, s=alpha)
+
+            check_t = np.linspace(
+                0.0, ts[-1], max(1000, 20 * len(path))
+            )
+
+            samples = np.column_stack((
+                splev(check_t, sx),
+                splev(check_t, sy)
+            ))
+
             if all(astar.is_free(point) for point in samples):
-                return TrajectoryPlan(path=path, path_x_spline=sx,
-                                      path_y_spline=sy, duration=float(ts[-1]))
-        self.get_logger().warn("Spline samples intersect obstacles; rejecting plan")
+                self.get_logger().info(
+                    f"Valid spline found: k={k}, alpha={alpha}"
+                )
+
+                return TrajectoryPlan(
+                    path=path,
+                    path_x_spline=sx,
+                    path_y_spline=sy,
+                    duration=float(ts[-1])
+                )
+
+        self.get_logger().warn(
+            "Spline samples intersect obstacles; rejecting plan"
+            )
         return None
 
 

@@ -61,7 +61,7 @@ def generate_launch_description():
                     package="autonomy_repo",
                     executable="frontier_explorer.py",
                     output="screen",
-                    parameters=[{"use_sim_time": True}],
+                    parameters=[clock],
                 ),
             ],
         ),

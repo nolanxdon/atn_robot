@@ -73,35 +73,51 @@ class AStar(object):
         )
 
     def get_neighbors(self, x):
-        """
-        Gets the FREE neighbor states of a given state x. Assumes a motion model
-        where we can move up, down, left, right, or along the diagonals by an
-        amount equal to self.resolution.
-        Input:
-            x: tuple state
-        Ouput:
-            List of neighbors that are free, as a list of TUPLES
-
-        HINTS: Use self.is_free to check whether a given state is indeed free.
-               Use self.snap_to_grid (see above) to ensure that the neighbors
-               you compute are actually on the discrete grid, i.e., if you were
-               to compute neighbors by adding/subtracting self.resolution from x,
-               numerical errors could creep in over the course of many additions
-               and cause grid point equality checks to fail. To remedy this, you
-               should make sure that every neighbor is snapped to the grid as it
-               is computed.
-        """
         neighbors = []
-        ########## Code starts here ##########
+
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 if dx == 0 and dy == 0:
                     continue
-                neighbor = self.snap_to_grid((x[0] + dx * self.resolution,
-                                              x[1] + dy * self.resolution))
-                if self.is_free(neighbor):
-                    neighbors.append(neighbor)
-        ########## Code ends here ##########
+
+                neighbor = self.snap_to_grid((
+                    x[0] + dx * self.resolution,
+                    x[1] + dy * self.resolution
+                ))
+
+                if not self.is_free(neighbor):
+                    continue
+
+                # Prevent diagonal corner cutting
+                if dx != 0 and dy != 0:
+                    side_x = self.snap_to_grid((
+                        x[0] + dx * self.resolution,
+                        x[1]
+                    ))
+
+                    side_y = self.snap_to_grid((
+                        x[0],
+                        x[1] + dy * self.resolution
+                    ))
+
+                    if not self.is_free(side_x):
+                        continue
+
+                    if not self.is_free(side_y):
+                        continue
+
+                # Check intermediate points along the edge
+                samples = np.linspace(
+                    np.array(x),
+                    np.array(neighbor),
+                    10
+                )
+
+                if not all(self.is_free(p) for p in samples):
+                    continue
+
+                neighbors.append(neighbor)
+
         return neighbors
 
     def find_best_est_cost_through(self):
@@ -165,7 +181,12 @@ class AStar(object):
                 set membership efficiently using the syntax "if item in set".
         """
         ########## Code starts here ##########
-        if not self.is_free(self.x_init) or not self.is_free(self.x_goal):
+        if not self.is_free(self.x_init):
+            print(f"DEBUG A*: Start position rejected: {self.x_init}", flush=True)
+            return False
+
+        if not self.is_free(self.x_goal):
+            print(f"DEBUG A*: Goal position rejected: {self.x_goal}", flush=True)
             return False
         while self.open_set:
             current = self.find_best_est_cost_through()
