@@ -1,367 +1,137 @@
 #!/usr/bin/env python3
+
 import rclpy
 from rclpy.node import Node
+from rclpy.publisher import Publisher
+from rclpy.subscription import Subscription
+from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import OccupancyGrid
-import numpy as np
-from asl_tb3_lib.grids import StochOccupancyGrid2D
 from asl_tb3_msgs.msg import TurtleBotState
+from asl_tb3_lib.grids import StochOccupancyGrid2D
+import numpy as np
+import random
 from std_msgs.msg import Bool
 from scipy.signal import convolve2d
 
 
-# this ROS2 node is responsible for autonomous frontier exploration
-# uses the occupancy map and robot position to identify unexplored regions and sends navigation goals to the navigator
-class FrontierExplorer(Node):
+class AutonomousExplorer(Node):
     def __init__(self):
-        super().__init__('frontier_explorer')
+        super().__init__('autonomous_explorer')
 
-        self.occupancy = None
-        self.state = None
-        self.navigating = False
-        self.frontier_candidates = []
-        self.current_frontier = None
-        self.failed_frontiers = []
-        self.exclusion_radius = 0.2
-        self.min_frontier_distance = 0.15
+        # Initialize publishers and subscribers
+        self.goal_pub = self.create_publisher(TurtleBotState, '/cmd_nav', 10)
+        self.map_sub = self.create_subscription(OccupancyGrid, '/map', self.map_callback, 10)
+        self.state_sub = self.create_subscription(TurtleBotState, '/state', self.state_callback, 10)
+        self.nav_success_sub = self.create_subscription(Bool, '/nav_success', self.nav_success_callback, 10)
 
-        self.blacklist_reset_timer = self.create_timer(
-            30.0,
-            self.reset_failed_frontiers
-        )
+        self.current_state = None
+        self.occupancy_grid = None
+        self.exploring = False
+        self.done = False
+        self.frontier_states = []
 
-        self.map_sub = self.create_subscription(
-            OccupancyGrid,
-            '/map',
-            self.map_callback,
-            10
-        )
+        self.fails = 0
 
-        self.state_sub = self.create_subscription(
-            TurtleBotState,
-            '/state',
-            self.state_callback,
-            10
-        )
-
-        # Subscribe to navigation results.
-        # The callback is triggered when the navigator reports
-        # whether a navigation goal succeeded or failed.
-        self.nav_success_sub = self.create_subscription(
-            Bool,
-            '/nav_success',
-            self.nav_success_callback,
-            10
-        )
-
-        self.detector_sub = self.create_subscription(
-            Bool,
-            '/detector_bool',
-            self.detector_callback,
-            10
-        )
-
-        self.nav_pause_pub = self.create_publisher(
-            Bool,
-            '/nav_pause',
-            10
-        )
-
-        self.stop_start_time = None
-        self.stop_duration = 5.0
-        self.detection_cooldown = 3.0
-        self.resume_time = None
-        self.stopped = False
-
-        # Periodically checks whether the robot is ready for a new goal.
-        # Frontier selection will only occur when the robot is not navigating.
-        self.exploration_timer = self.create_timer(
-            1.0,
-            self.exploration_callback
-        )
-
-        # Publishes selected frontier positions as navigation goals.
-        # The navigator receives these goals on /cmd_nav and attempts
-        # to plan a collision-free trajectory to each destination.
-        self.goal_pub = self.create_publisher(
-            TurtleBotState,
-            '/cmd_nav',
-            10
-        )
-
-    # executes whenever a new occupancy grid is received from /map
-    # converts the OccupancyGrid message into a StochOccupancyGrid2d object and stores it
-    # for use by the frontier exploration algorithm
-    # Does not select or publish a new navigation goal
     def map_callback(self, msg: OccupancyGrid):
-        # self.get_logger().info("DEBUG: Map received")
-
-        self.occupancy = StochOccupancyGrid2D(
+        """Callback function for map updates"""
+        self.occupancy_grid = StochOccupancyGrid2D(
             resolution=msg.info.resolution,
             size_xy=np.array([msg.info.width, msg.info.height]),
-            origin_xy=np.array([
-                msg.info.origin.position.x,
-                msg.info.origin.position.y
-            ]),
+            origin_xy=np.array([msg.info.origin.position.x, msg.info.origin.position.y]),
             window_size=9,
-            probs=msg.data
+            probs=msg.data,
         )
 
-        # self.get_logger().info("DEBUG: Map processing complete")
+        if not self.exploring and not self.done:
+            self.update_frontier()
 
-    # Executes whenever the robot publishes an updated state.
-    # Stores the latest position and orientation so the exploration
-    # algorithm can calculate distances to candidate frontiers.
     def state_callback(self, msg: TurtleBotState):
-        # self.get_logger().info(f"DEBUG: State received: x={msg.x:.2f}, y={msg.y:.2f}")
-        self.state = msg
+        """Callback function for robot's state updates"""
+        self.current_state = np.array([msg.x, msg.y, msg.theta])
 
-    def detector_callback(self, msg: Bool):
-
-        if not msg.data or self.stopped:
-            return
-
-        now = self.get_clock().now()
-
-        if self.resume_time is not None:
-            since_resume = (now - self.resume_time).nanoseconds * 1e-9
-
-            if since_resume < self.detection_cooldown:
-                return
-
-        self.stopped = True
-        self.stop_start_time = now
-
-        self.nav_pause_pub.publish(Bool(data=True))
-
-        self.get_logger().info("Stop sign detected: stopping for 5 seconds")
+        if not self.exploring and not self.done:
+            self.update_frontier()
 
     def nav_success_callback(self, msg: Bool):
+        """Callback function for navigation success"""
+        if self.done: return
 
-        if not self.navigating:
-            return
-
-        self.navigating = False
-
-        if msg.data:
-            self.get_logger().info("Navigation succeeded")
-            self.failed_frontiers = []
+        if msg.data:  # If navigation was successful, start exploring again
+            self.update_frontier()
+            self.fails = 0
 
         else:
-            self.get_logger().info("Navigation failed")
+            self.get_logger().error("Navigation Failed, picking a random state!")
+            self.fails += 1
+            self.get_logger().info(f"({self.fails} fails)")
 
-            if self.current_frontier is not None:
-                self.failed_frontiers.append(
-                    self.current_frontier.copy()
-                )
+            self.update_frontier(rand=True)
 
-        self.frontier_candidates = []
+            if self.fails > 20:
+                self.get_logger().info("Failed too many times, we are done!")
+                self.done = True
 
-    def reset_failed_frontiers(self):
+    def update_frontier(self, rand=False):
+        """Find new frontiers and send navigation goals"""
+        if self.occupancy_grid is not None and self.current_state is not None:
+            self.exploring = True
 
-        if not self.navigating and not self.stopped:
-            self.failed_frontiers = []
-            self.frontier_candidates = []
+            frontier_states = explore(self.occupancy_grid)
+            if frontier_states.size > 0:
 
-            self.get_logger().info(
-                "Resetting failed frontier blacklist"
-            )
+                if rand:
+                    closest_frontier = frontier_states[random.randint(0, frontier_states.shape[0] - 1)]
+                else:
+                    # Find the closest frontier to the current robot position
+                    distances = np.linalg.norm(frontier_states - self.current_state[:2], axis=1)
+                    closest_frontier = frontier_states[np.argmin(distances)]
 
-    # Checks whether the explorer is ready to select another frontier.
-    # Waits until both the map and robot state are available.
-    # Does not interrupt an ongoing navigation attempt.
-    def exploration_callback(self):
-        if self.stopped:
-            now = self.get_clock().now()
+                # Create a new goal pose
+                goal_state = TurtleBotState()
+                goal_state.x = closest_frontier[0]
+                goal_state.y = closest_frontier[1]
+                goal_state.theta = 0.0
 
-            elapsed = (now - self.stop_start_time).nanoseconds * 1e-9
-
-            if elapsed >= self.stop_duration:
-                self.stopped = False
-                self.stop_start_time = None
-                self.resume_time = now
-
-                self.nav_pause_pub.publish(Bool(data=False))
-
-                self.get_logger().info("Stop complete: resuming navigation")
-
-            return
-
-        self.get_logger().info(
-            f"DEBUG: Exploring | "
-            f"map={self.occupancy is not None}, "
-            f"state={self.state is not None}, "
-            f"navigating={self.navigating}")
-
-        if self.navigating:
-            return
-
-        if self.occupancy is None or self.state is None:
-            return
-
-        if len(self.frontier_candidates) == 0:
-
-            frontier_states = self.find_frontiers()
-
-            self.get_logger().info(
-                f"Frontiers before filtering: {len(frontier_states)}"
-            )
-
-            # Exclude newly generated candidates near failed destinations.
-            for failed_frontier in self.failed_frontiers:
-
-                if len(frontier_states) == 0:
-                    break
-
-                distances = np.linalg.norm(
-                    frontier_states - failed_frontier,
-                    axis=1
-                )
-
-                frontier_states = frontier_states[
-                    distances > self.exclusion_radius
-                    ]
-
-            self.get_logger().info(
-                f"Frontiers after filtering: {len(frontier_states)}"
-            )
-
-            if len(frontier_states) == 0:
-                self.get_logger().info("No valid frontiers remaining. waiting.")
-                return
-
-            current_position = np.array([
-                self.state.x,
-                self.state.y
-            ])
-
-            distances = np.linalg.norm(
-                frontier_states - current_position,
-                axis=1
-            )
-
-            sorted_indices = np.argsort(distances)
-
-            self.frontier_candidates = frontier_states[sorted_indices]
-
-        self.publish_next_frontier()
-
-    # Identifies candidate frontiers using the latest occupancy grid.
-    # Returns their coordinates in the map's world reference frame.
-    def find_frontiers(self):
-
-        occupancy = self.occupancy
-
-        self.get_logger().info(
-            f"Map shape: {occupancy.probs.shape}, "
-            f"min: {np.min(occupancy.probs)}, "
-            f"max: {np.max(occupancy.probs)}"
-        )
-
-        window_size = 9
-
-        # Classify occupancy grid cells
-        unknown = occupancy.probs == -1
-        occupied = occupancy.probs >= 50
-        unoccupied = (occupancy.probs >= 0) & (occupancy.probs < 50)
-
-        # Create a neighborhood search kernel
-        kernel = np.ones((window_size, window_size))
-
-        # Require at least 20% unknown cells
-        unknown_count = convolve2d(unknown, kernel, mode='same')
-        unknown_fraction = unknown_count / (window_size ** 2)
-        valid_unknown = unknown_fraction >= 0.10
-
-        # Reject neighborhoods containing occupied cells
-        occupied_count = convolve2d(occupied, kernel, mode='same')
-        valid_occupied = occupied_count == 0
-
-        # Require at least 30% free cells
-        unoccupied_count = convolve2d(unoccupied, kernel, mode='same')
-        unoccupied_fraction = unoccupied_count / (window_size ** 2)
-        valid_unoccupied = unoccupied_fraction >= 0.30
-
-        # Combine the three conditions
-        valid_frontiers = (
-                valid_unknown &
-                valid_occupied &
-                valid_unoccupied &
-                unoccupied
-        )
-
-        # Convert valid grid indices into world coordinates
-        rows, cols = np.where(valid_frontiers)
-        grid_xy = np.column_stack((cols, rows))
-
-        frontier_states = occupancy.grid2state(grid_xy)
-
-        # Keep only candidates accepted by the occupancy checker
-        frontier_states = np.array([
-            point for point in frontier_states
-            if occupancy.is_free(point)
-        ]).reshape(-1, 2)
-
-        return frontier_states
-
-    # Sends the next candidate frontier to the navigator.
-    # Removes the selected candidate from the list so that
-    # a failed navigation attempt can move to the next one.
-    def publish_next_frontier(self):
-        if self.stopped:
-            return
-
-        if len(self.frontier_candidates) == 0:
-            return
-
-        current_position = np.array([
-            self.state.x,
-            self.state.y
-        ])
-
-        distances = np.linalg.norm(
-            self.frontier_candidates - current_position,
-            axis=1
-        )
-
-        self.frontier_candidates = self.frontier_candidates[
-            distances >= self.min_frontier_distance
-            ]
-
-        if len(self.frontier_candidates) == 0:
-            return
-
-        frontier = self.frontier_candidates[0]
-        self.current_frontier = frontier.copy()
-        self.frontier_candidates = self.frontier_candidates[1:]
-
-        goal = TurtleBotState()
-        goal.x = float(frontier[0])
-        goal.y = float(frontier[1])
-        goal.theta = 0.0
-
-        self.navigating = True
-        self.goal_pub.publish(goal)
-
-        self.get_logger().info(
-            f"DEBUG: Published goal x={goal.x:.2f}, y={goal.y:.2f}")
+                # Publish the goal pose
+                self.goal_pub.publish(goal_state)
+                self.get_logger().info(f"Sent new goal: {goal_state.x}, {goal_state.y}")
+            else:
+                self.get_logger().info("No new states, we are done!")
+                self.done = True
 
 
-# Initializes ROS2, creates the frontier exploration node,
-# and keeps it running so it can process incoming messages.
-def main(args=None):
-    rclpy.init(args=args)
+def explore(occupancy: StochOccupancyGrid2D):
+    """Returns potential states to explore using frontier exploration"""
+    window_size = occupancy.window_size
+    half_window = window_size // 2
 
-    explorer = FrontierExplorer()
+    # Convolutions for counting conditions in the window
+    known_mask = (occupancy.probs != -1).astype(float)
+    occupied_mask = (occupancy.probs >= 0.5).astype(float)
+    unoccupied_mask = (occupancy.probs >= 0) & (occupancy.probs < 0.5)
 
-    try:
-        rclpy.spin(explorer)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        explorer.destroy_node()
-        rclpy.shutdown()
+    unknown_count = convolve2d(1 - known_mask, np.ones((window_size, window_size)), mode='same')
+    occupied_count = convolve2d(occupied_mask, np.ones((window_size, window_size)), mode='same')
+    unoccupied_count = convolve2d(unoccupied_mask, np.ones((window_size, window_size)), mode='same')
+    total_count = window_size * window_size
+
+    valid_frontier = (unknown_count >= 0.2 * total_count) & (occupied_count == 0) & (
+                unoccupied_count >= 0.3 * total_count)
+
+    frontier_y, frontier_x = np.where(valid_frontier)
+    frontier = np.column_stack([frontier_x, frontier_y])
+    frontier_states = occupancy.grid2state(frontier)
+
+    return frontier_states
 
 
-if __name__ == '__main__':
+def main():
+    rclpy.init()
+    explorer = AutonomousExplorer()
+    rclpy.spin(explorer)
+    rclpy.shutdown()
+
+
+if __name__ == "__main__":
     main()
 
