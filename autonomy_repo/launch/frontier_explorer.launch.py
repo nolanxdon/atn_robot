@@ -7,18 +7,25 @@ from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 from launch.actions import IncludeLaunchDescription
 from launch.actions import TimerAction
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
 
     use_sim_time = LaunchConfiguration("use_sim_time")
     clock = {"use_sim_time": use_sim_time}
+    enable_recovery = LaunchConfiguration("enable_recovery")
 
     return LaunchDescription([
 
         DeclareLaunchArgument(
             "use_sim_time",
             default_value="true"
+        ),
+
+        DeclareLaunchArgument(
+            "enable_recovery",
+            default_value="false"
         ),
 
         # Launch RViz
@@ -46,10 +53,19 @@ def generate_launch_description():
         ),
 
         # Start navigator
+        # Start navigator
         Node(
             package="section5",
             executable="navigator.py",
-            parameters=[clock],
+            parameters=[
+                clock,
+                {
+                    "enable_recovery": ParameterValue(
+                        enable_recovery,
+                        value_type=bool
+                    )
+                }
+            ],
             output="screen",
         ),
 
