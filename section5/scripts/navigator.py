@@ -290,9 +290,7 @@ class Navigator(BaseNavigator):
         yd, yd_dot, yd_ddot = [float(splev(sample_t, plan.path_y_spline, der=i))
                                 for i in range(3)]
         # Avoid the singular inverse of the flatness map at zero speed.
-        v = self.v_prev
-        if abs(v) < self.V_PREV_THRESH:
-            v = np.copysign(self.V_PREV_THRESH, v if v else 1.0)
+        v = max(self.v_prev, self.V_PREV_THRESH)
         c, s = np.cos(state.theta), np.sin(state.theta)
         ux = xd_ddot + self.kp * (xd - state.x) + self.kd * (xd_dot - v * c)
         uy = yd_ddot + self.kp * (yd - state.y) + self.kd * (yd_dot - v * s)
@@ -338,47 +336,72 @@ class Navigator(BaseNavigator):
                 "Original A* path contains occupied points"
             )
             return None
-        ts = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1)
-                                  / self.v_desired)]
-        # Tighten smoothing if dense samples intersect occupied space.
-        # Tighten smoothing if dense samples intersect occupied space.
-        for k, alpha in (
-                (3, self.spline_alpha),
-                (3, 0.01),
-                (3, 0.005),
-                (3, 0.001),
-                (3, 0.0),
-                (2, 0.001),
-                (2, 0.0)):
 
-            sx = splrep(ts, path[:, 0], k=k, s=alpha)
-            sy = splrep(ts, path[:, 1], k=k, s=alpha)
+        ts = np.r_[0.0, np.cumsum(
+            np.linalg.norm(np.diff(path, axis=0), axis=1)
+            / self.v_desired
+        )]
 
-            check_t = np.linspace(
-                0.0, ts[-1], max(1000, 20 * len(path))
+        sx = splrep(ts, path[:, 0], k=3, s=self.spline_alpha)
+        sy = splrep(ts, path[:, 1], k=3, s=self.spline_alpha)
+
+        check_t = np.linspace(
+            0.0, ts[-1], max(1000, 20 * len(path))
+        )
+
+        samples = np.column_stack((
+            splev(check_t, sx),
+            splev(check_t, sy)
+        ))
+
+        if not all(astar.is_free(point) for point in samples):
+            self.get_logger().warn(
+                "Smoothed trajectory intersects obstacles"
             )
+            return None
 
-            samples = np.column_stack((
-                splev(check_t, sx),
-                splev(check_t, sy)
-            ))
+        # Evaluate nominal trajectory velocity requirements.
+        dx = splev(check_t, sx, der=1)
+        dy = splev(check_t, sy, der=1)
+        ddx = splev(check_t, sx, der=2)
+        ddy = splev(check_t, sy, der=2)
 
-            if all(astar.is_free(point) for point in samples):
-                self.get_logger().info(
-                    f"Valid spline found: k={k}, alpha={alpha}"
-                )
+        speed_squared = dx ** 2 + dy ** 2
+        speed = np.sqrt(speed_squared)
 
-                return TrajectoryPlan(
-                    path=path,
-                    path_x_spline=sx,
-                    path_y_spline=sy,
-                    duration=float(ts[-1])
-                )
-
-        self.get_logger().warn(
-            "Spline samples intersect obstacles; rejecting plan"
+        # Reject near-singular trajectories.
+        if np.any(speed < 1e-4):
+            self.get_logger().warn(
+                "Trajectory contains near-zero tangent velocity"
             )
-        return None
+            return None
+
+        omega = (dx * ddy - dy * ddx) / speed_squared
+
+        # Reserve 20% of control authority for corrections.
+        v_limit = 0.8 * self.get_parameter("v_max").value
+        omega_limit = 0.8 * self.get_parameter("om_max").value
+
+        time_scale = max(
+            1.0,
+            float(np.max(speed)) / v_limit,
+            float(np.max(np.abs(omega))) / omega_limit
+        )
+
+        # Stretch time without changing the spatial trajectory.
+        sx = (sx[0] * time_scale, sx[1], sx[2])
+        sy = (sy[0] * time_scale, sy[1], sy[2])
+
+        self.get_logger().info(
+            f"Trajectory time scale: {time_scale:.2f}"
+        )
+
+        return TrajectoryPlan(
+            path=path,
+            path_x_spline=sx,
+            path_y_spline=sy,
+            duration=float(ts[-1] * time_scale)
+        )
 
 
 def main(args=None):

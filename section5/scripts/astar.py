@@ -71,6 +71,7 @@ class AStar(object):
             self.resolution * round((x[0] - self.x_offset[0]) / self.resolution) + self.x_offset[0],
             self.resolution * round((x[1] - self.x_offset[1]) / self.resolution) + self.x_offset[1],
         )
+
     def is_recovery_free(self, x):
         """
         Check physical footprint clearance during recovery.
@@ -97,9 +98,9 @@ class AStar(object):
         height, width = probs.shape
 
         if (
-            lower[0] < 0 or lower[1] < 0
-            or upper[0] >= width
-            or upper[1] >= height
+                lower[0] < 0 or lower[1] < 0
+                or upper[0] >= width
+                or upper[1] >= height
         ):
             return False
 
@@ -107,7 +108,7 @@ class AStar(object):
             for ix in range(lower[0], upper[0] + 1):
 
                 cell = origin + resolution * (
-                    np.array([ix, iy]) + 0.5
+                        np.array([ix, iy]) + 0.5
                 )
 
                 if np.linalg.norm(cell - position) <= clearance:
@@ -131,7 +132,7 @@ class AStar(object):
             candidates = []
 
             for angle in np.linspace(
-                0, 2 * np.pi, 32, endpoint=False
+                    0, 2 * np.pi, 32, endpoint=False
             ):
                 target = start + distance * np.array([
                     np.cos(angle),
@@ -148,8 +149,8 @@ class AStar(object):
                 )
 
                 if all(
-                    self.is_recovery_free(p)
-                    for p in samples
+                        self.is_recovery_free(p)
+                        for p in samples
                 ):
                     candidates.append(samples)
 
@@ -157,60 +158,28 @@ class AStar(object):
                 return candidates[0]
 
         return None
+
     def get_neighbors(self, x):
         neighbors = []
+        dims = [-self.resolution, 0, self.resolution]
 
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                if dx == 0 and dy == 0:
-                    continue
-
+        for dy in dims:
+            for dx in dims:
                 neighbor = self.snap_to_grid((
-                    x[0] + dx * self.resolution,
-                    x[1] + dy * self.resolution
+                    x[0] + dx,
+                    x[1] + dy
                 ))
 
-                if not self.is_free(neighbor):
-                    continue
-
-                # Prevent diagonal corner cutting
-                if dx != 0 and dy != 0:
-                    side_x = self.snap_to_grid((
-                        x[0] + dx * self.resolution,
-                        x[1]
-                    ))
-
-                    side_y = self.snap_to_grid((
-                        x[0],
-                        x[1] + dy * self.resolution
-                    ))
-
-                    if not self.is_free(side_x):
-                        continue
-
-                    if not self.is_free(side_y):
-                        continue
-
-                # Check intermediate points along the edge
-                samples = np.linspace(
-                    np.array(x),
-                    np.array(neighbor),
-                    10
-                )
-
-                if not all(self.is_free(p) for p in samples):
-                    continue
-
-                neighbors.append(neighbor)
+                if self.is_free(neighbor):
+                    neighbors.append(neighbor)
 
         return neighbors
 
     def find_best_est_cost_through(self):
-        """
-        Gets the state in open_set that has the lowest est_cost_through
-        Output: A tuple, the state found in open_set that has the lowest est_cost_through
-        """
-        return min(self.open_set, key=lambda x: (self.est_cost_through[x], x))
+        return min(
+            self.open_set,
+            key=lambda x: self.est_cost_through[x]
+        )
 
     def reconstruct_path(self):
         """
@@ -251,67 +220,46 @@ class AStar(object):
         plt.scatter(px, py, color="blue", s=point_size, zorder=10, alpha=0.2)
 
     def solve(self):
-        """
-        Solves the planning problem using the A* search algorithm. It places
-        the solution as a list of tuples (each representing a state) that go
-        from self.x_init to self.x_goal inside the variable self.path
-        Input:
-            None
-        Output:
-            Boolean, True if a solution from x_init to x_goal was found
+        self.open_set = {self.x_init}
+        self.closed_set = set()
+        self.came_from = {}
+        self.cost_to_arrive = {self.x_init: 0}
+        self.est_cost_through = {
+            self.x_init: self.distance(self.x_init, self.x_goal)
+        }
+        self.path = None
 
-        HINTS:  We're representing the open and closed sets using python's built-in
-                set() class. This allows easily adding and removing items using
-                .add(item) and .remove(item) respectively, as well as checking for
-                set membership efficiently using the syntax "if item in set".
-        """
-        ########## Code starts here ##########
-        if not self.is_free(self.x_init):
-            inside_bounds = all(
-                lo <= value <= hi
-                for value, lo, hi in zip(
-                    self.x_init,
-                    self.statespace_lo,
-                    self.statespace_hi
-                )
-            )
-
-            occupancy_free = self.occupancy.is_free(
-                np.array(self.x_init)
-            )
-
-            print(
-                f"A* start rejected: {self.x_init}, "
-                f"inside_bounds={inside_bounds}, "
-                f"occupancy_free={occupancy_free}",
-                flush=True
-            )
-
-            return False
-
-        if not self.is_free(self.x_goal):
-            print(f"DEBUG A*: Goal position rejected: {self.x_goal}", flush=True)
-            return False
         while self.open_set:
             current = self.find_best_est_cost_through()
+
             if current == self.x_goal:
                 self.path = self.reconstruct_path()
                 return True
+
             self.open_set.remove(current)
             self.closed_set.add(current)
+
             for neighbor in self.get_neighbors(current):
                 if neighbor in self.closed_set:
                     continue
-                cost = self.cost_to_arrive[current] + self.distance(current, neighbor)
-                if cost >= self.cost_to_arrive.get(neighbor, float("inf")):
+
+                cost = (
+                        self.cost_to_arrive[current]
+                        + self.distance(current, neighbor)
+                )
+
+                if neighbor not in self.open_set:
+                    self.open_set.add(neighbor)
+                elif cost > self.cost_to_arrive[neighbor]:
                     continue
+
                 self.came_from[neighbor] = current
                 self.cost_to_arrive[neighbor] = cost
-                self.est_cost_through[neighbor] = cost + self.distance(neighbor, self.x_goal)
-                self.open_set.add(neighbor)
-        return False
-        ########## Code ends here ##########
+                self.est_cost_through[neighbor] = (
+                        cost + self.distance(neighbor, self.x_goal)
+                )
 
+        return False
 class DetOccupancyGrid2D(object):
     """
     A 2D state space grid with a set of rectangular obstacles. The grid is
