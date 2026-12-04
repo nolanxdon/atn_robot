@@ -24,6 +24,15 @@ class Navigator(BaseNavigator):
         self.paused = False
         self.resume_goal = None
 
+        self.recovery_path = None
+        self.recovery_goal = None
+        self.recovery_planner = None
+        self.recovery_start_time = None
+        self.recovery_speed = 0.05
+        self.recovery_blocked = False
+
+        self.declare_parameter("enable_recovery", False)
+
         self.nav_pause_sub = self.create_subscription(
             Bool,
             '/nav_pause',
@@ -37,8 +46,16 @@ class Navigator(BaseNavigator):
 
             self.paused = True
 
-            if self.is_planned:
+            if self.recovery_path is not None:
+                self.resume_goal = self.recovery_goal
+                self.recovery_path = None
+                self.recovery_goal = None
+                self.recovery_planner = None
+                self.recovery_start_time = None
+
+            elif self.is_planned:
                 self.resume_goal = self.goal
+
             else:
                 self.resume_goal = None
 
@@ -59,14 +76,207 @@ class Navigator(BaseNavigator):
                 self.replan(goal)
 
     def can_compute_control(self):
-        return not self.paused and super().can_compute_control()
+        if self.paused or self.recovery_blocked:
+            return False
+
+        if self.recovery_path is not None:
+            return True
+
+        return super().can_compute_control()
 
     def replan(self, goal):
         if self.paused:
             self.resume_goal = goal
             return
 
+        if self.recovery_path is not None:
+            return
+
+        if self.occupancy is None or self.state is None:
+            return
+
+        start = np.array([self.state.x, self.state.y])
+
+        if not self.occupancy.is_free(start):
+
+            self.stop()
+            self.is_planned = False
+
+            if self.recovery_blocked:
+                return
+
+            if not self.get_parameter("enable_recovery").value:
+                self.recovery_blocked = True
+                self.get_logger().warn(
+                    "Invalid start: recovery disabled"
+                )
+                return
+
+            self.start_recovery(goal)
+            return
+
+        self.recovery_blocked = False
         super().replan(goal)
+
+    def start_recovery(self, goal):
+
+        start = np.array([self.state.x, self.state.y])
+
+        lower = np.asarray(self.occupancy.origin_xy)
+
+        upper = lower + (
+            self.occupancy.size_xy - 1
+        ) * self.occupancy.resolution
+
+        planner = AStar(
+            tuple(lower),
+            tuple(upper),
+            tuple(start),
+            (goal.x, goal.y),
+            self.occupancy,
+            self.get_parameter("plan_resolution").value
+        )
+
+        path = planner.find_recovery_path()
+
+        if path is None:
+            self.recovery_blocked = True
+            self.stop()
+
+            self.get_logger().error(
+                "Recovery blocked: no safe escape path"
+            )
+            return
+
+        self.recovery_path = path
+        self.recovery_goal = goal
+        self.recovery_planner = planner
+        self.recovery_start_time = self.get_clock().now()
+
+        self.get_logger().info(
+            f"Recovery path found toward {path[-1]}"
+        )
+
+    def compute_control(self):
+
+        if self.paused or self.recovery_blocked:
+            return TurtleBotControl(v=0.0, omega=0.0)
+
+        if self.recovery_path is not None:
+            return self.compute_recovery_control()
+
+        control = super().compute_control()
+
+        if (
+                self.recovery_path is not None
+                or self.recovery_blocked
+                or not self.is_planned
+        ):
+            return TurtleBotControl(v=0.0, omega=0.0)
+
+        return control
+
+    def abort_recovery(self, reason):
+
+        self.stop()
+        self.recovery_path = None
+        self.recovery_planner = None
+        self.recovery_start_time = None
+        self.recovery_blocked = True
+        self.is_planned = False
+
+        self.get_logger().error(
+            f"Recovery aborted: {reason}"
+        )
+
+        return TurtleBotControl(v=0.0, omega=0.0)
+
+    def compute_recovery_control(self):
+
+        position = np.array([
+            self.state.x,
+            self.state.y
+        ])
+
+        target = self.recovery_path[-1]
+
+        elapsed = (
+                          self.get_clock().now()
+                          - self.recovery_start_time
+                  ).nanoseconds * 1e-9
+
+        if elapsed > 30.0:
+            return self.abort_recovery("Timeout")
+
+        # Always use the latest occupancy map.
+        self.recovery_planner.occupancy = self.occupancy
+
+        delta = target - position
+        distance = np.linalg.norm(delta)
+
+        samples = np.linspace(
+            position,
+            target,
+            max(4, int(np.ceil(distance / 0.01)) + 1)
+        )
+
+        if not all(
+                self.recovery_planner.is_recovery_free(p)
+                for p in samples
+        ):
+            return self.abort_recovery(
+                "Escape path no longer clear"
+            )
+
+        if (
+                distance < 0.025
+                and self.occupancy.is_free(position)
+        ):
+            goal = self.recovery_goal
+
+            self.stop()
+            self.recovery_path = None
+            self.recovery_goal = None
+            self.recovery_planner = None
+            self.recovery_start_time = None
+            self.recovery_blocked = False
+
+            self.get_logger().info(
+                "Recovery successful. Resuming navigation."
+            )
+
+            self.replan(goal)
+
+            return TurtleBotControl(v=0.0, omega=0.0)
+
+        if distance < 0.01:
+            return self.abort_recovery(
+                "Escape target reached but start still invalid"
+            )
+
+        heading = np.arctan2(delta[1], delta[0])
+
+        error = wrap_angle(
+            heading - self.state.theta
+        )
+
+        # Align before translating.
+        if abs(error) > 0.10:
+            return TurtleBotControl(
+                v=0.0,
+                omega=float(np.clip(
+                    2.0 * error, -0.5, 0.5
+                ))
+            )
+
+        return TurtleBotControl(
+            v=float(min(
+                self.recovery_speed, distance
+            )),
+            omega=float(np.clip(
+                2.0 * error, -0.3, 0.3
+            ))
+        )
 
     def compute_heading_control(self, state, goal):
         return TurtleBotControl(

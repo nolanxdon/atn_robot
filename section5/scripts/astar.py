@@ -71,7 +71,92 @@ class AStar(object):
             self.resolution * round((x[0] - self.x_offset[0]) / self.resolution) + self.x_offset[0],
             self.resolution * round((x[1] - self.x_offset[1]) / self.resolution) + self.x_offset[1],
         )
+    def is_recovery_free(self, x):
+        """
+        Check physical footprint clearance during recovery.
+        Uses a circular footprint instead of the normal
+        square occupancy window.
+        """
+        radius = 0.15
+        resolution = self.occupancy.resolution
+        origin = np.asarray(self.occupancy.origin_xy)
+        probs = self.occupancy.probs
+        position = np.asarray(x, dtype=float)
 
+        # Account for the full area of each map cell.
+        clearance = radius + resolution / np.sqrt(2)
+
+        lower = np.floor(
+            (position - clearance - origin) / resolution
+        ).astype(int)
+
+        upper = np.ceil(
+            (position + clearance - origin) / resolution
+        ).astype(int)
+
+        height, width = probs.shape
+
+        if (
+            lower[0] < 0 or lower[1] < 0
+            or upper[0] >= width
+            or upper[1] >= height
+        ):
+            return False
+
+        for iy in range(lower[1], upper[1] + 1):
+            for ix in range(lower[0], upper[0] + 1):
+
+                cell = origin + resolution * (
+                    np.array([ix, iy]) + 0.5
+                )
+
+                if np.linalg.norm(cell - position) <= clearance:
+                    if probs[iy, ix] != 0:
+                        return False
+
+        return True
+
+    def find_recovery_path(self):
+        """
+        Find a short, footprint-checked path from the
+        current position to normally traversable space.
+        """
+        start = np.asarray(self.x_init)
+
+        if not self.is_recovery_free(start):
+            return None
+
+        for distance in np.arange(0.05, 0.51, 0.05):
+
+            candidates = []
+
+            for angle in np.linspace(
+                0, 2 * np.pi, 32, endpoint=False
+            ):
+                target = start + distance * np.array([
+                    np.cos(angle),
+                    np.sin(angle)
+                ])
+
+                if not self.is_free(target):
+                    continue
+
+                samples = np.linspace(
+                    start,
+                    target,
+                    max(4, int(np.ceil(distance / 0.01)) + 1)
+                )
+
+                if all(
+                    self.is_recovery_free(p)
+                    for p in samples
+                ):
+                    candidates.append(samples)
+
+            if candidates:
+                return candidates[0]
+
+        return None
     def get_neighbors(self, x):
         neighbors = []
 
