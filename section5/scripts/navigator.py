@@ -17,7 +17,7 @@ class Navigator(BaseNavigator):
         self.kp = 2.0
         self.kd = 2.0
         self.v_desired = 0.15
-        self.spline_alpha = 0.005
+        self.spline_alpha = 0.05
         self.V_PREV_THRESH = 1e-4
         self.v_prev = 0.0
         self.t_prev = 0.0
@@ -131,13 +131,16 @@ class Navigator(BaseNavigator):
         ts = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1)
                                   / self.v_desired)]
         # Tighten smoothing if dense samples intersect occupied space.
+        # Tighten smoothing if dense samples intersect occupied space.
         for k, alpha in (
                 (3, self.spline_alpha),
+                (3, 0.01),
+                (3, 0.005),
                 (3, 0.001),
                 (3, 0.0),
                 (2, 0.001),
-                (2, 0.0)
-        ):
+                (2, 0.0)):
+
             sx = splrep(ts, path[:, 0], k=k, s=alpha)
             sy = splrep(ts, path[:, 1], k=k, s=alpha)
 
