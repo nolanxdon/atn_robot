@@ -295,6 +295,12 @@ class FrontierExplorer(Node):
 
         frontier_states = occupancy.grid2state(grid_xy)
 
+        # Keep only candidates accepted by the occupancy checker
+        frontier_states = np.array([
+            point for point in frontier_states
+            if occupancy.is_free(point)
+        ]).reshape(-1, 2)
+
         return frontier_states
 
     # Sends the next candidate frontier to the navigator.
